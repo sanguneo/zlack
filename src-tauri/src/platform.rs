@@ -1,3 +1,14 @@
+#[cfg(target_os = "linux")]
+mod linux_login;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn configure_login_fallback(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| linux_login::install(&webview.inner()));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn configure_login_fallback(_window: &tauri::WebviewWindow) {}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn prefer_private_webview2_runtime() {
     if std::env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").is_some() {

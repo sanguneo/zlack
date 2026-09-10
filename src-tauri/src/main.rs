@@ -389,6 +389,7 @@ fn create_workspace_window(
         .visible(visible)
         .build()?;
     platform::set_default_download_folder(&window);
+    platform::configure_login_fallback(&window);
     icons::apply_window_icon(&window);
     let _ = window.set_skip_taskbar(!visible);
     if !visible {
@@ -991,6 +992,7 @@ fn main() {
                 .maximized(load_window_maximized(handle))
                 .build()?;
             platform::set_default_download_folder(&window);
+            platform::configure_login_fallback(&window);
             {
                 let state = app.state::<Mutex<WorkspaceState>>();
                 touch_loaded_label(&mut state.lock().unwrap(), "main");
