@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "finish_file_download",
     "cancel_file_download",
     "open_downloads_folder",
+    "download_slack_file",
     "load_user_css",
     "open_external_url",
     "update_badge",
