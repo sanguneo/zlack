@@ -388,7 +388,7 @@ fn open_browser_sign_in(app: &AppHandle, label: &str) {
             Instant::now(),
             BROWSER_ATTEMPT_LIFETIME,
         );
-    match open::that(BROWSER_SIGN_IN_URL) {
+    match open::that_detached(BROWSER_SIGN_IN_URL) {
         Ok(()) => {
             if let Some(window) = app.get_webview_window(label) {
                 let _ = window.eval(BROWSER_SIGN_IN_TOAST_JS);
@@ -658,7 +658,7 @@ fn finish_magic_login(app: &AppHandle, id: AttemptId, result: Option<&str>) -> b
             MagicLoginOutcome::SignedIn => eprintln!("Zlack: Magic login: signed in"),
             MagicLoginOutcome::ContinueInBrowser(redirect) => {
                 eprintln!("Zlack: Magic login: Slack asked to continue in the browser");
-                if let Err(error) = open::that(redirect.as_str()) {
+                if let Err(error) = open::that_detached(redirect.as_str()) {
                     eprintln!("Zlack: Failed to open the browser for sign-in: {error}");
                 }
             }

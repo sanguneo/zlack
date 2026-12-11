@@ -1462,6 +1462,7 @@ function zlackAuthenticatedFetch(url) {
     return fetchImpl(url, { credentials: 'include', cache: 'no-store' });
 }
 
+
 function zlackToBase64(bytes) {
     let binary = '';
     const chunk = 0x8000;
@@ -1537,12 +1538,38 @@ function zlackNotifySaved(savedPath) {
     );
 }
 
+async function zlackDownloadFileNatively(url, anchor) {
+    const filename = zlackResolveFilename({
+        element: anchor,
+        url,
+        fallbackStem: 'slack-file',
+    });
+    let authorization = await tauriInvoke('authorize_download', { filename });
+    try {
+        const savedPath = await tauriInvoke('download_slack_file', { authorization, filename, url });
+        authorization = null;
+        zlackNotifySaved(savedPath);
+    } finally {
+        if (authorization) {
+            await tauriInvoke('cancel_file_download', { transferId: authorization }).catch(() => {});
+        }
+    }
+}
+
 async function zlackDownloadFile(url, anchor) {
     let authorization = null;
     let transferId = null;
     let reader = null;
     try {
-        const response = await zlackAuthenticatedFetch(url);
+        let response;
+        try {
+            response = await zlackAuthenticatedFetch(url);
+        } catch (error) {
+            // The page cannot read some Slack file URLs (CORS); let Rust fetch with the session cookies.
+            console.warn('Zlack: page fetch failed, downloading natively', error);
+            await zlackDownloadFileNatively(url, anchor);
+            return;
+        }
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const disposition = response.headers.get('content-disposition');
         const filename = zlackResolveFilename({
