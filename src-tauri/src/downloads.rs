@@ -375,10 +375,11 @@ pub(crate) fn cancel_file_download(
 
 /// Reveal the Downloads folder in the OS file manager, creating it first if it
 /// does not exist yet.
-#[tauri::command]
+// async: runs off the main thread so a slow OS opener never freezes the UI.
+#[tauri::command(async)]
 pub(crate) fn open_downloads_folder(app_handle: tauri::AppHandle) -> Result<(), SaveError> {
     let dir = downloads_dir(&app_handle)?;
-    open::that(&dir).map_err(|error| SaveError::OpenFailed(error.to_string()))
+    open::that_detached(&dir).map_err(|error| SaveError::OpenFailed(error.to_string()))
 }
 
 fn decode_base64_payload(data_base64: &str, max_bytes: usize) -> Result<Vec<u8>, SaveError> {
