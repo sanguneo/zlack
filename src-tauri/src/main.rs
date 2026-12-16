@@ -760,12 +760,22 @@ fn register_workspaces(
     });
 }
 
-#[tauri::command]
-fn switch_workspace(app_handle: tauri::AppHandle, team: String, url: Option<String>) {
-    let app = app_handle.clone();
+// Off the calling thread: switching may build a workspace window, which must
+// not happen on the main thread a command or OS event handler runs on.
+pub(crate) fn switch_to_workspace_in_background(
+    app: &tauri::AppHandle,
+    team: String,
+    url: Option<String>,
+) {
+    let app = app.clone();
     std::thread::spawn(move || {
         switch_to_workspace(&app, &team, url);
     });
+}
+
+#[tauri::command]
+fn switch_workspace(app_handle: tauri::AppHandle, team: String, url: Option<String>) {
+    switch_to_workspace_in_background(&app_handle, team, url);
 }
 
 // Bridge from the Slack web app (see preload.js): reflects unread state onto the
@@ -981,9 +991,25 @@ fn main() {
         .on_window_event(on_window_event)
         .setup(|app| {
             let handle = app.handle();
+            // A slack:// link that started Zlack arrived before the listener.
+            let mut launch_links = app
+                .deep_link()
+                .get_current()
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            // A slack://channel or slack://open link that started Zlack opens
+            // its conversation in the main window instead of a second window.
+            let launch_client_url = launch_links
+                .iter()
+                .position(|url| security::parse_workspace_link(url).is_some())
+                .and_then(|index| security::parse_workspace_link(&launch_links.remove(index)))
+                .map(|(_, client_url)| client_url);
             // Offline at launch: start on the bundled page, which opens Slack once it is reachable.
             let start_url = if slack_reachable() {
-                WebviewUrl::External("https://app.slack.com/client".parse()?)
+                let client_url =
+                    launch_client_url.unwrap_or_else(|| "https://app.slack.com/client".to_string());
+                WebviewUrl::External(client_url.parse()?)
             } else {
                 WebviewUrl::App("index.html".into())
             };
@@ -1002,9 +1028,8 @@ fn main() {
             app.deep_link().on_open_url(move |event| {
                 sign_in::handle_deep_links(&deep_link_handle, event.urls());
             });
-            // A slack:// link that started Zlack arrived before the listener.
-            if let Ok(Some(urls)) = app.deep_link().get_current() {
-                sign_in::handle_deep_links(handle, urls);
+            if !launch_links.is_empty() {
+                sign_in::handle_deep_links(handle, launch_links);
             }
 
             let handle = handle.clone();
