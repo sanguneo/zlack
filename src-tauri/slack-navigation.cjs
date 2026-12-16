@@ -12,6 +12,11 @@ const ZlackSlackNavigation = (function buildSlackNavigation() {
   // Hosts that serve files or APIs, never a page a user signs in on.
   const NON_PAGE_HOST_RE = /^(?:files|files-edge|files-origin|api|edgeapi|wss-[\w-]+|slack-imgs|ca|a|b|emoji|downloads|slackb)\.slack\.com$/i;
   const APP_PATH_RE = /^\/(?:client|archives)(?:\/|$)/i;
+  // "Open" on the workspace list Slack shows after signing in to another
+  // workspace: app.slack.com/t/<workspace domain>/login/z-app-<id>-<id>-<token>
+  // signs that workspace in. Only this exact shape; other /t/<domain>/ pages
+  // keep the app.slack.com default.
+  const APP_LOGIN_PATH_RE = /^\/t\/[a-z0-9][a-z0-9-]*\/login\/z-app-\d+-\d+-[A-Za-z0-9_-]+\/?$/i;
   // Account and workspace-onboarding flows.
   const AUTH_PATH_RE = /^\/(?:signin|sign_in|workspace-signin|get-started|getstarted|create|ssb|checkcookie|checkmail|confirm|join|shared_invite|invite|sso|oauth|openid|forgot|reset|account\/(?:signin|sso)|x-\d+)(?:[\/?#._-]|$)/i;
 
@@ -57,6 +62,7 @@ const ZlackSlackNavigation = (function buildSlackNavigation() {
     if (AUTH_PATH_RE.test(url.pathname)) return 'signin';
     // Invite links: join.slack.com/t/<workspace>/shared_invite/...
     if (url.hostname.toLowerCase() === 'join.slack.com') return 'signin';
+    if (url.hostname.toLowerCase() === 'app.slack.com' && APP_LOGIN_PATH_RE.test(url.pathname)) return 'signin';
     if (isWorkspaceHost(url.hostname) && (url.pathname === '/' || url.pathname === '')) return 'signin';
     // Other app.slack.com pages (huddle windows and the like) keep the
     // WebView's own behavior rather than being pushed to the OS browser.
