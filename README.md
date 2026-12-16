@@ -27,8 +27,8 @@ Once installed, Zlack checks the same release page for updates.
 
 ## What it does
 
-- Signs in to more than one workspace and keeps each in its own window. Press `Ctrl+1` to `Ctrl+9` to switch between them.
-- Shows Slack messages as native system notifications. Clicking one opens its conversation.
+- Signs in to more than one workspace, each in its own window. The two most recently used stay loaded; the others reload when you switch back. Press `Ctrl+1` to `Ctrl+9` to switch between them.
+- Shows Slack messages as native system notifications. On Windows and macOS, clicking one opens its conversation.
 - Puts an icon in the system tray that shows unread and mention state. Closing the window hides it to the tray instead of quitting.
 - Opens `slack://` links, including `slack://open?team=...` and `slack://channel?team=...&id=...`.
 - Sends Google sign-in to your default browser, because Google blocks sign-in inside embedded webviews.
