@@ -110,7 +110,7 @@ const INIT_SCRIPT: &str = concat!(
     include_str!("../preload.js")
 );
 
-fn user_agent() -> &'static str {
+pub(crate) fn user_agent() -> &'static str {
     if cfg!(target_os = "macos") {
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
     } else {
@@ -808,6 +808,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 fn main() {
     platform::prefer_private_webview2_runtime();
+    // One rustls crypto provider for every HTTPS client (updater, native downloads).
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     tauri::Builder::default()
         .manage(Mutex::new(WorkspaceState::default()))
@@ -886,6 +888,7 @@ fn main() {
             downloads::finish_file_download,
             downloads::cancel_file_download,
             downloads::open_downloads_folder,
+            downloads::download_slack_file,
             load_user_css,
             security::open_external_url,
             update_badge,

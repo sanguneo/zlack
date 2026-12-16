@@ -56,5 +56,12 @@
     return Boolean(error) && typeof error === "object" && error.kind === "ApprovalDeclined";
   }
 
-  return { CHUNK_BYTES, MAX_DOWNLOAD_BYTES, pump, isApprovalDeclined };
+  // A page fetch that Slack's CORS blocks rejects with a TypeError while the
+  // browser is online. Only then is the Rust download worth a save dialog; an
+  // offline or aborted fetch is reported right away.
+  function shouldDownloadNatively(error, online) {
+    return error instanceof TypeError && online !== false;
+  }
+
+  return { CHUNK_BYTES, MAX_DOWNLOAD_BYTES, pump, isApprovalDeclined, shouldDownloadNatively };
 });

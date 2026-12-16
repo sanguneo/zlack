@@ -1457,9 +1457,31 @@ document.addEventListener('click', (e) => {
 // look like files.slack.com/files-pri/T…-F…/download/name. Everything else
 // keeps its existing navigation behavior.
 function zlackIsSlackFileDownload(anchor, parsed) {
+    if (zlackIsPageBlobDownload(anchor, parsed)) return true;
     if (!zlackIsSlackUrl(parsed)) return false;
     return anchor.hasAttribute('download') || /\/download\//i.test(parsed.pathname);
 }
+
+// Slack's file viewer saves through <a download href="blob:..."> holding bytes it already fetched.
+function zlackIsPageBlobDownload(anchor, parsed) {
+    return Boolean(parsed)
+        && parsed.protocol === 'blob:'
+        && parsed.origin === window.location.origin
+        && anchor.hasAttribute('download');
+}
+
+// That anchor is often clicked while detached, so the document click listener never sees it.
+const zlackOriginalAnchorClick = HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click = function () {
+    if (!this.isConnected && this.href) {
+        const parsed = zlackUrl(this.href);
+        if (parsed && zlackIsSlackFileDownload(this, parsed)) {
+            zlackDownloadFile(parsed.href, this);
+            return;
+        }
+    }
+    return zlackOriginalAnchorClick.apply(this, arguments);
+};
 
 function zlackAuthenticatedFetch(url) {
     const fetchImpl = typeof originalFetch === 'function' ? originalFetch : window.fetch;
@@ -1541,12 +1563,39 @@ function zlackNotifySaved(savedPath) {
     );
 }
 
+async function zlackDownloadFileNatively(url, anchor) {
+    const filename = zlackResolveFilename({
+        element: anchor,
+        url,
+        fallbackStem: 'slack-file',
+    });
+    let authorization = await tauriInvoke('authorize_download', { filename });
+    try {
+        const savedPath = await tauriInvoke('download_slack_file', { authorization, filename, url });
+        authorization = null;
+        zlackNotifySaved(savedPath);
+    } finally {
+        if (authorization) {
+            await tauriInvoke('cancel_file_download', { transferId: authorization }).catch(() => {});
+        }
+    }
+}
+
 async function zlackDownloadFile(url, anchor) {
     let authorization = null;
     let transferId = null;
     let reader = null;
     try {
-        const response = await zlackAuthenticatedFetch(url);
+        let response;
+        try {
+            response = await zlackAuthenticatedFetch(url);
+        } catch (error) {
+            if (!ZlackDownloadTransfer.shouldDownloadNatively(error, navigator.onLine)) throw error;
+            // The page cannot read some Slack file URLs (CORS); let Rust fetch with the session cookies.
+            console.warn('Zlack: page fetch failed, downloading natively', error);
+            await zlackDownloadFileNatively(url, anchor);
+            return;
+        }
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const disposition = response.headers.get('content-disposition');
         const filename = zlackResolveFilename({
@@ -1684,7 +1733,7 @@ function zlackErrorText(error) {
         let authorization = null;
         try {
             const blob = await fetchImageBlob(url);
-            authorization = await tauriInvoke('authorize_download', { filename });
+            authorization = await tauriInvoke('authorize_download', { filename, mime: blob.type || '' });
             const bytes = new Uint8Array(await blob.arrayBuffer());
             const savedPath = await tauriInvoke('save_image', {
                 authorization,

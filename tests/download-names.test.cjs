@@ -239,3 +239,12 @@ test("tells a cancelled save dialog apart from a real failure", () => {
   assert.equal(transfer.isApprovalDeclined("ApprovalDeclined"), false);
   assert.equal(transfer.isApprovalDeclined(null), false);
 });
+
+test("falls back to the native download only for an online fetch TypeError", () => {
+  const corsBlocked = new TypeError("Load failed");
+  assert.equal(transfer.shouldDownloadNatively(corsBlocked, true), true);
+  assert.equal(transfer.shouldDownloadNatively(corsBlocked, undefined), true);
+  assert.equal(transfer.shouldDownloadNatively(corsBlocked, false), false);
+  assert.equal(transfer.shouldDownloadNatively(new DOMException("aborted", "AbortError"), true), false);
+  assert.equal(transfer.shouldDownloadNatively(new Error("HTTP 500"), true), false);
+});
