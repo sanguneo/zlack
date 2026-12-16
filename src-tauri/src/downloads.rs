@@ -621,6 +621,16 @@ mod tests {
         }
     }
 
+    // preload.js treats { kind: "ApprovalDeclined" } as a user cancel and stays
+    // silent; any other shape would surface as a "Download failed" toast.
+    #[test]
+    fn declined_approval_serializes_to_the_kind_the_page_checks() {
+        assert_eq!(
+            serde_json::to_value(SaveError::ApprovalDeclined).unwrap(),
+            serde_json::json!({ "kind": "ApprovalDeclined" })
+        );
+    }
+
     #[test]
     fn sniffs_known_image_signatures() {
         assert_eq!(

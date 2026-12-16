@@ -49,5 +49,12 @@
     }
   }
 
-  return { CHUNK_BYTES, MAX_DOWNLOAD_BYTES, pump };
+  // authorize_download rejects with the serialized Rust SaveError
+  // { kind: "ApprovalDeclined" } when the user presses Cancel in the native
+  // dialog. That is a choice, not a failure, so callers must not report it.
+  function isApprovalDeclined(error) {
+    return Boolean(error) && typeof error === "object" && error.kind === "ApprovalDeclined";
+  }
+
+  return { CHUNK_BYTES, MAX_DOWNLOAD_BYTES, pump, isApprovalDeclined };
 });

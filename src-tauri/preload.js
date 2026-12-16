@@ -1591,6 +1591,7 @@ async function zlackDownloadFile(url, anchor) {
                 console.error('Zlack: download cleanup failed', cancelError);
             });
         }
+        if (ZlackDownloadTransfer.isApprovalDeclined(error)) return;
         console.error('Zlack: file download failed', error);
         zlackPageToast('Download failed: ' + zlackErrorText(error));
     }
@@ -1792,6 +1793,7 @@ function zlackErrorText(error) {
             {
                 label: 'Save',
                 action: () => saveImage(url, element).catch((error) => {
+                    if (ZlackDownloadTransfer.isApprovalDeclined(error)) return;
                     console.error('Zlack: image save failed', error);
                     zlackPageToast('Image save failed');
                 }),
