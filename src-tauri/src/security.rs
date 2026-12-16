@@ -36,6 +36,32 @@ pub(crate) fn is_conversation_id(value: &str) -> bool {
     is_slack_id(value, b"CGD")
 }
 
+/// Slack's documented deep links into a workspace, from "Deep linking into
+/// Slack": `slack://open?team=<TEAM_ID>` and
+/// `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>`. Returns the team and the
+/// client URL to switch to, or None for other links and malformed IDs.
+pub(crate) fn parse_workspace_link(url: &Url) -> Option<(String, String)> {
+    if url.scheme() != "slack" || !matches!(url.path(), "" | "/") {
+        return None;
+    }
+    let kind = url.host_str()?.to_ascii_lowercase();
+    let param = |name: &str| {
+        url.query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    };
+    let team = param("team").filter(|team| is_team_id(team))?;
+    let client_url = match kind.as_str() {
+        "open" => format!("https://app.slack.com/client/{team}"),
+        "channel" => {
+            let channel = param("id").filter(|channel| is_conversation_id(channel))?;
+            format!("https://app.slack.com/client/{team}/{channel}")
+        }
+        _ => return None,
+    };
+    Some((team, client_url))
+}
+
 fn is_slack_id(value: &str, prefixes: &[u8]) -> bool {
     let bytes = value.as_bytes();
     bytes.first().is_some_and(|first| prefixes.contains(first))
@@ -72,8 +98,13 @@ pub(crate) fn open_external_url(url: String) -> Result<(), OpenExternalUrlError>
 mod tests {
     use super::{
         is_conversation_id, is_team_id, parse_auth_redirect, parse_external_url, parse_slack_url,
-        workspace_switch_url,
+        parse_workspace_link, workspace_switch_url,
     };
+    use url::Url;
+
+    fn workspace_link(value: &str) -> Option<(String, String)> {
+        parse_workspace_link(&Url::parse(value).expect("test URL parses"))
+    }
 
     #[test]
     fn accepts_official_slack_https_urls() {
@@ -154,6 +185,55 @@ mod tests {
             assert!(!is_conversation_id(value), "{value}");
         }
         assert!(!is_team_id(&format!("T{}", "A".repeat(51))));
+    }
+
+    #[test]
+    fn workspace_deep_links_open_the_team_or_channel() {
+        assert_eq!(
+            workspace_link("slack://channel?team=T02PXBHER&id=C0123456789"),
+            Some((
+                "T02PXBHER".to_string(),
+                "https://app.slack.com/client/T02PXBHER/C0123456789".to_string()
+            ))
+        );
+        assert_eq!(
+            workspace_link("slack://open?team=T02PXBHER"),
+            Some((
+                "T02PXBHER".to_string(),
+                "https://app.slack.com/client/T02PXBHER".to_string()
+            ))
+        );
+        assert_eq!(
+            workspace_link("SLACK://Channel/?id=D0123ABCDEF&team=E0123456789").map(|(_, url)| url),
+            Some("https://app.slack.com/client/E0123456789/D0123ABCDEF".to_string())
+        );
+        for (link, url) in [
+            ("slack://channel?team=T02PXBHER&id=C0123456789", "T02PXBHER"),
+            ("slack://open?team=T02PXBHER", "T02PXBHER"),
+        ] {
+            let (team, client_url) = workspace_link(link).unwrap();
+            assert_eq!(team, url);
+            assert!(workspace_switch_url(&team, &client_url).is_some(), "{link}");
+        }
+    }
+
+    #[test]
+    fn workspace_deep_links_reject_bad_ids_and_other_links() {
+        for link in [
+            "slack://channel?team=T02PXBHER",
+            "slack://channel?team=T02PXBHER&id=c0123456789",
+            "slack://channel?team=T02PXBHER&id=C0123/../x",
+            "slack://channel?team=evil.example&id=C0123456789",
+            "slack://channel?id=C0123456789",
+            "slack://open",
+            "slack://open?team=T02PX%2FHER",
+            "slack://user?team=T02PXBHER&id=U0123456789",
+            "slack://open/extra?team=T02PXBHER",
+            "slack://T02PXBHER/magic-login/token",
+            "https://app.slack.com/client/T02PXBHER",
+        ] {
+            assert!(workspace_link(link).is_none(), "{link}");
+        }
     }
 
     #[test]
