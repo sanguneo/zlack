@@ -892,15 +892,15 @@ function processBadgeSocketMessage(data) {
             button.appendChild(badge);
         }
         Object.assign(badge.style, {
-            display: state === 'mention' || state === 'unread' ? 'block' : 'none',
+            display: state === 'mention' || state === 'unread' || state === 'unknown' ? 'block' : 'none',
             position: 'absolute',
             top: '3px',
             right: '3px',
             width: '11px',
             height: '11px',
             borderRadius: '999px',
-            border: '2px solid var(--sk_primary_background, #1a1d21)',
-            background: state === 'mention' ? '#e01e5a' : '#36c5f0',
+            border: state === 'unknown' ? '2px solid #9a9b9e' : '2px solid var(--sk_primary_background, #1a1d21)',
+            background: state === 'mention' ? '#e01e5a' : state === 'unknown' ? 'transparent' : '#36c5f0',
             zIndex: '2',
             pointerEvents: 'none',
         });
@@ -968,8 +968,12 @@ function processBadgeSocketMessage(data) {
             button.type = 'button';
             button.className = 'c-button-unstyled p-account_switcher zlack-workspace-native-button';
             button.dataset.zlackWorkspaceTeam = info.team;
-            button.setAttribute('aria-label', name);
-            button.title = name;
+            // Evicted to save memory: Zlack does not watch it until it is opened again.
+            const asleep = info.loaded === false;
+            const label = asleep ? `${name} (not loaded, new messages unknown)` : name;
+            button.setAttribute('aria-label', label);
+            button.title = label;
+            if (asleep) button.style.opacity = '0.55';
             applyWorkspaceIcon(button, info);
             setWorkspaceBadge(button, info.badge || 'none');
             container.appendChild(button);
