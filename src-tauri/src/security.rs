@@ -26,6 +26,25 @@ pub(crate) fn workspace_switch_url(team: &str, value: &str) -> Option<Url> {
     (segments.next() == Some("client") && segments.next() == Some(team)).then_some(url)
 }
 
+// Slack team and enterprise IDs: T or E and 8-50 more characters.
+pub(crate) fn is_team_id(value: &str) -> bool {
+    is_slack_id(value, b"TE")
+}
+
+// Channel, private channel and DM IDs: C, G or D and 8-50 more characters.
+pub(crate) fn is_conversation_id(value: &str) -> bool {
+    is_slack_id(value, b"CGD")
+}
+
+fn is_slack_id(value: &str, prefixes: &[u8]) -> bool {
+    let bytes = value.as_bytes();
+    bytes.first().is_some_and(|first| prefixes.contains(first))
+        && (9..=51).contains(&bytes.len())
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
 pub(crate) fn parse_external_url(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
     let allowed_scheme = matches!(url.scheme(), "http" | "https");
@@ -51,7 +70,10 @@ pub(crate) fn open_external_url(url: String) -> Result<(), OpenExternalUrlError>
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_auth_redirect, parse_external_url, parse_slack_url, workspace_switch_url};
+    use super::{
+        is_conversation_id, is_team_id, parse_auth_redirect, parse_external_url, parse_slack_url,
+        workspace_switch_url,
+    };
 
     #[test]
     fn accepts_official_slack_https_urls() {
@@ -115,6 +137,23 @@ mod tests {
         ] {
             assert!(workspace_switch_url("T123", url).is_none(), "{url}");
         }
+    }
+
+    #[test]
+    fn slack_ids_need_their_prefix_and_uppercase_alphanumerics() {
+        assert!(is_team_id("T02PXBHER"));
+        assert!(is_team_id("E0123456789"));
+        assert!(is_conversation_id("C0123456789"));
+        assert!(is_conversation_id("D0123ABCDEF"));
+        assert!(is_conversation_id("G0123ABCDEF"));
+
+        for value in ["", "T1234567", "t02pxbher", "T02PX/HER", "C0123456789"] {
+            assert!(!is_team_id(value), "{value}");
+        }
+        for value in ["", "C1234567", "c0123456789", "C0123?4567", "T02PXBHER"] {
+            assert!(!is_conversation_id(value), "{value}");
+        }
+        assert!(!is_team_id(&format!("T{}", "A".repeat(51))));
     }
 
     #[test]

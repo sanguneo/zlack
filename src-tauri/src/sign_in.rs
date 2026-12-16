@@ -218,8 +218,10 @@ fn magic_login_set(url: &Url) -> Option<TokenSet> {
         .windows(3)
         .filter_map(|pair| {
             let team = pair[0].to_ascii_uppercase();
-            (pair[1].eq_ignore_ascii_case("magic-login") && is_team_id(&team) && is_token(pair[2]))
-                .then(|| format!("z-app-{team}-{}", pair[2]))
+            (pair[1].eq_ignore_ascii_case("magic-login")
+                && security::is_team_id(&team)
+                && is_token(pair[2]))
+            .then(|| format!("z-app-{team}-{}", pair[2]))
         })
         .collect();
     let host = url
@@ -264,16 +266,6 @@ fn magic_login_api_base(host: Option<&str>) -> Option<Url> {
         .unwrap_or_else(|| "app.slack.com".to_owned());
     security::parse_slack_url(&format!("https://{host}/"))
         .filter(|url| url.host_str() == Some(host.as_str()) && url.port().is_none())
-}
-
-// Slack team and enterprise IDs: T or E and 8-50 more characters.
-fn is_team_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    matches!(bytes.first(), Some(b'T' | b'E'))
-        && (9..=51).contains(&bytes.len())
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
 fn is_token(value: &str) -> bool {
