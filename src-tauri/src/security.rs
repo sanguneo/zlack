@@ -92,7 +92,8 @@ pub(crate) fn parse_auth_redirect(value: &str) -> Option<Url> {
 #[tauri::command(async)]
 pub(crate) fn open_external_url(url: String) -> Result<(), OpenExternalUrlError> {
     let url = parse_external_url(&url).ok_or(OpenExternalUrlError::InvalidUrl)?;
-    open::that_detached(url.as_str()).map_err(|error| OpenExternalUrlError::OpenFailed(error.to_string()))
+    open::that_detached(url.as_str())
+        .map_err(|error| OpenExternalUrlError::OpenFailed(error.to_string()))
 }
 
 #[cfg(test)]

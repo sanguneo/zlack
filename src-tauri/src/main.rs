@@ -808,6 +808,8 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 
 fn main() {
     platform::prefer_private_webview2_runtime();
+    // One rustls crypto provider for every HTTPS client (updater, native downloads).
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     tauri::Builder::default()
         .manage(Mutex::new(WorkspaceState::default()))

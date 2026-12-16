@@ -10,13 +10,16 @@ use std::{
 use base64::Engine as _;
 use serde::Serialize;
 use tauri::{Manager, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use url::Url;
 
 /// Hard cap on a single decoded image. Slack images are far smaller; this only
 /// guards against a pathological payload coming from the page.
 const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const FILE_CHUNK_BYTES: usize = 256 * 1024;
+const MAX_COLLISION_SUFFIX: u32 = 9999;
+const MAX_REDIRECTS: usize = 5;
 const DEFAULT_STEM: &str = "slack-image";
 const DEFAULT_FILE_STEM: &str = "slack-file";
 
@@ -30,6 +33,7 @@ pub(crate) enum SaveError {
     Unauthorized,
     TransferNotFound,
     ChunkOutOfOrder,
+    NameExhausted,
     NoDownloadDir,
     WriteFailed(String),
     InvalidUrl,
@@ -38,17 +42,37 @@ pub(crate) enum SaveError {
     StateFailed,
 }
 
+/// Where an approved save lands.
+#[derive(Clone, Debug, PartialEq)]
+enum SaveTarget {
+    /// Exact path picked in the Linux save dialog, which already confirmed any overwrite.
+    Chosen(PathBuf),
+    /// A folder (Downloads); the file gets the next free `name (n).ext`.
+    Folder(PathBuf),
+}
+
+impl SaveTarget {
+    fn dir(&self) -> Result<&Path, SaveError> {
+        match self {
+            Self::Chosen(path) => path.parent().ok_or(SaveError::NoDownloadDir),
+            Self::Folder(dir) => Ok(dir),
+        }
+    }
+}
+
 struct Approval {
     owner: String,
     filename: String,
-    target: PathBuf,
+    target: SaveTarget,
 }
 
 struct PendingTransfer {
     owner: String,
     file: Option<File>,
     temp_path: Option<PathBuf>,
-    target: PathBuf,
+    target: SaveTarget,
+    stem: String,
+    extension: Option<String>,
     next_chunk: u32,
     bytes_written: u64,
 }
@@ -89,7 +113,12 @@ impl Default for DownloadState {
 }
 
 impl DownloadState {
-    fn approve(&self, owner: &str, filename: &str, target: PathBuf) -> Result<String, SaveError> {
+    fn approve(
+        &self,
+        owner: &str,
+        filename: &str,
+        target: SaveTarget,
+    ) -> Result<String, SaveError> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| SaveError::StateFailed)?;
         let token = random
@@ -116,7 +145,7 @@ impl DownloadState {
         owner: &str,
         token: &str,
         filename: &str,
-    ) -> Result<PathBuf, SaveError> {
+    ) -> Result<SaveTarget, SaveError> {
         let approval = sessions
             .approvals
             .get(token)
@@ -135,6 +164,8 @@ impl DownloadState {
         let mut sessions = self.sessions.lock().map_err(|_| SaveError::StateFailed)?;
         let target = Self::consume_approval(&mut sessions, owner, token, filename)?;
         let temp_path = temp_path_for(&target, token)?;
+        let stem = sanitize_stem(filename, DEFAULT_FILE_STEM);
+        let extension = file_extension(filename);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -148,6 +179,8 @@ impl DownloadState {
                 file: Some(file),
                 temp_path: Some(temp_path),
                 target,
+                stem,
+                extension,
                 next_chunk: 0,
                 bytes_written: 0,
             },
@@ -225,11 +258,13 @@ impl DownloadState {
             .map_err(|error| SaveError::WriteFailed(error.to_string()))?;
         drop(source);
         let temp_path = transfer.temp_path.as_ref().ok_or(SaveError::StateFailed)?;
-        // The save dialog already confirmed any overwrite, so replace the target atomically.
-        std::fs::rename(temp_path, &transfer.target)
-            .map_err(|error| SaveError::WriteFailed(error.to_string()))?;
+        let target = place_file(
+            temp_path,
+            &transfer.target,
+            &transfer.stem,
+            transfer.extension.as_deref(),
+        )?;
         transfer.temp_path = None;
-        let target = transfer.target.clone();
         self.remember_dir(&target);
         Ok(target)
     }
@@ -266,38 +301,78 @@ impl DownloadState {
     }
 }
 
-// Off the main thread: the save dialog is driven from the main thread, so a sync
+// Off the main thread: dialogs are driven from the main thread, so a sync
 // command here would deadlock or freeze every window.
 #[tauri::command(async)]
 pub(crate) fn authorize_download(
     window: WebviewWindow,
     state: tauri::State<'_, DownloadState>,
     filename: Option<String>,
+    mime: Option<String>,
 ) -> Result<String, SaveError> {
     let filename = filename.unwrap_or_default();
-    let display_name = if filename.trim().is_empty() {
-        DEFAULT_FILE_STEM
+    // Linux gets a "Save as" dialog; macOS and Windows keep saving into Downloads.
+    let target = if cfg!(target_os = "linux") {
+        choose_save_path(
+            &window,
+            &state,
+            &filename,
+            mime.as_deref().unwrap_or_default(),
+        )?
     } else {
-        &filename
+        confirm_save_to_downloads(&window, &filename)?
     };
-    let suggested = suggested_file_name(display_name);
+    state.approve(window.label(), &filename, target)
+}
+
+fn choose_save_path(
+    window: &WebviewWindow,
+    state: &DownloadState,
+    filename: &str,
+    mime: &str,
+) -> Result<SaveTarget, SaveError> {
     let start_dir = match state.last_dir().filter(|dir| dir.is_dir()) {
         Some(dir) => dir,
         None => downloads_dir(window.app_handle())?,
     };
-    let target = window
+    let path = window
         .app_handle()
         .dialog()
         .file()
-        .set_parent(&window)
+        .set_parent(window)
         .set_title("Save file")
         .set_directory(start_dir)
-        .set_file_name(suggested)
+        .set_file_name(suggested_file_name(filename, mime))
         .blocking_save_file()
         .ok_or(SaveError::ApprovalDeclined)?
         .into_path()
         .map_err(|_| SaveError::NoDownloadDir)?;
-    state.approve(window.label(), &filename, target)
+    Ok(SaveTarget::Chosen(path))
+}
+
+fn confirm_save_to_downloads(
+    window: &WebviewWindow,
+    filename: &str,
+) -> Result<SaveTarget, SaveError> {
+    let display_name = if filename.trim().is_empty() {
+        DEFAULT_FILE_STEM
+    } else {
+        filename
+    };
+    let approved = window
+        .app_handle()
+        .dialog()
+        .message(format!("Save {display_name} to Downloads?"))
+        .title("Download file")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Save".into(),
+            "Cancel".into(),
+        ))
+        .blocking_show();
+    if !approved {
+        return Err(SaveError::ApprovalDeclined);
+    }
+    Ok(SaveTarget::Folder(downloads_dir(window.app_handle())?))
 }
 
 /// Persist an image the page already fetched (with its own cookies) into the
@@ -315,13 +390,12 @@ pub(crate) fn save_image(
     data_base64: String,
 ) -> Result<String, SaveError> {
     let filename = filename.unwrap_or_default();
-    let mut target = state.consume_for_save(window.label(), &authorization, &filename)?;
+    let target = state.consume_for_save(window.label(), &authorization, &filename)?;
     let data = decode_base64_payload(&data_base64, MAX_IMAGE_BYTES)?;
-    if target.extension().is_none() {
-        let mime = mime.unwrap_or_default();
-        target.set_extension(image_extension(&data, &mime, &filename));
-    }
-    write_replacing(&target, &authorization, &data)?;
+    let mime = mime.unwrap_or_default();
+    let stem = sanitize_stem(&filename, DEFAULT_STEM);
+    let extension = image_extension(&data, &mime, &filename);
+    let target = write_target(&target, &authorization, &stem, Some(extension), &data)?;
     state.remember_dir(&target);
 
     notify_saved(&app_handle, "Image saved", &target, DEFAULT_STEM);
@@ -371,8 +445,6 @@ pub(crate) fn cancel_file_download(
     state.cancel(window.label(), &transfer_id)
 }
 
-const MAX_REDIRECTS: usize = 5;
-
 /// Download a Slack file in Rust with the WebView's own cookies, for URLs the page cannot read (CORS).
 #[tauri::command]
 pub(crate) async fn download_slack_file(
@@ -388,16 +460,13 @@ pub(crate) async fn download_slack_file(
     let target = state.consume_for_save(window.label(), &authorization, &filename)?;
     let mut response = fetch_with_session(&window, url).await?;
     let temp_path = temp_path_for(&target, &authorization)?;
-    let streamed = stream_to_file(&mut response, &temp_path, state.max_file_bytes)
-        .await
-        .and_then(|()| {
-            std::fs::rename(&temp_path, &target)
-                .map_err(|error| SaveError::WriteFailed(error.to_string()))
-        });
-    if let Err(error) = streamed {
-        remove_partial_file(&temp_path);
-        return Err(error);
-    }
+    let stem = sanitize_stem(&filename, DEFAULT_FILE_STEM);
+    let extension = file_extension(&filename);
+    let placed = match stream_to_file(&mut response, &temp_path, state.max_file_bytes).await {
+        Ok(()) => place_file(&temp_path, &target, &stem, extension.as_deref()),
+        Err(error) => Err(error),
+    };
+    let target = placed.inspect_err(|_| remove_partial_file(&temp_path))?;
     state.remember_dir(&target);
     notify_saved(&app_handle, "File saved", &target, DEFAULT_FILE_STEM);
     Ok(target.to_string_lossy().into_owned())
@@ -406,20 +475,18 @@ pub(crate) async fn download_slack_file(
 // Follows redirects by hand so session cookies are only ever sent to slack.com hosts.
 async fn fetch_with_session(
     window: &WebviewWindow,
-    mut url: url::Url,
+    mut url: Url,
 ) -> Result<reqwest::Response, SaveError> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    }
     let fetch_error = |error: reqwest::Error| SaveError::FetchFailed(error.to_string());
     let client = reqwest::Client::builder()
         .user_agent(crate::user_agent())
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(fetch_error)?;
-    for _ in 0..=MAX_REDIRECTS {
+    let mut redirects = 0;
+    loop {
         let mut request = client.get(url.clone());
-        if crate::security::parse_slack_url(url.as_str()).is_some() {
+        if hop_gets_cookies(&url) {
             let cookies = window
                 .cookies_for_url(url.clone())
                 .map_err(|error| SaveError::FetchFailed(error.to_string()))?;
@@ -441,12 +508,26 @@ async fn fetch_with_session(
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .ok_or_else(|| SaveError::FetchFailed("redirect without location".into()))?;
-        url = url.join(location).map_err(|_| SaveError::InvalidUrl)?;
-        if url.scheme() != "https" {
-            return Err(SaveError::InvalidUrl);
-        }
+        redirects += 1;
+        url = redirect_target(&url, location, redirects)?;
     }
-    Err(SaveError::FetchFailed("too many redirects".into()))
+}
+
+// Session cookies are only ever attached to https Slack hosts.
+fn hop_gets_cookies(url: &Url) -> bool {
+    crate::security::parse_slack_url(url.as_str()).is_some()
+}
+
+// Next hop of a redirect: resolved against the current URL, https only, at most MAX_REDIRECTS.
+fn redirect_target(current: &Url, location: &str, redirects: usize) -> Result<Url, SaveError> {
+    if redirects > MAX_REDIRECTS {
+        return Err(SaveError::FetchFailed("too many redirects".into()));
+    }
+    let next = current.join(location).map_err(|_| SaveError::InvalidUrl)?;
+    if next.scheme() != "https" {
+        return Err(SaveError::InvalidUrl);
+    }
+    Ok(next)
 }
 
 async fn stream_to_file(
@@ -454,7 +535,10 @@ async fn stream_to_file(
     temp_path: &Path,
     max_bytes: u64,
 ) -> Result<(), SaveError> {
-    if response.content_length().is_some_and(|length| length > max_bytes) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes)
+    {
         return Err(SaveError::TooLarge);
     }
     let mut file = OpenOptions::new()
@@ -526,37 +610,99 @@ fn decode_base64_payload(data_base64: &str, max_bytes: usize) -> Result<Vec<u8>,
 }
 
 impl DownloadState {
-    fn consume_for_save(&self, owner: &str, token: &str, filename: &str) -> Result<PathBuf, SaveError> {
+    fn consume_for_save(
+        &self,
+        owner: &str,
+        token: &str,
+        filename: &str,
+    ) -> Result<SaveTarget, SaveError> {
         let mut sessions = self.sessions.lock().map_err(|_| SaveError::StateFailed)?;
         Self::consume_approval(&mut sessions, owner, token, filename)
     }
 }
 
-// Hidden temp file next to the target, so the final rename stays on one filesystem.
-fn temp_path_for(target: &Path, token: &str) -> Result<PathBuf, SaveError> {
-    let dir = target.parent().ok_or(SaveError::NoDownloadDir)?;
-    Ok(dir.join(format!(".zlack-download-{token}.part")))
+// Hidden temp file next to the destination, so the final rename stays on one filesystem.
+fn temp_path_for(target: &SaveTarget, token: &str) -> Result<PathBuf, SaveError> {
+    Ok(target.dir()?.join(format!(".zlack-download-{token}.part")))
 }
 
-fn write_replacing(target: &Path, token: &str, data: &[u8]) -> Result<(), SaveError> {
+// Moves a finished temp file into place: the chosen path as is, or the next free name in the folder.
+fn place_file(
+    temp_path: &Path,
+    target: &SaveTarget,
+    stem: &str,
+    extension: Option<&str>,
+) -> Result<PathBuf, SaveError> {
+    let destination = match target {
+        SaveTarget::Chosen(path) => path.clone(),
+        SaveTarget::Folder(dir) => {
+            let (path, reserved) = create_unique_file(dir, stem, extension, MAX_COLLISION_SUFFIX)?;
+            drop(reserved);
+            path
+        }
+    };
+    if let Err(error) = std::fs::rename(temp_path, &destination) {
+        if matches!(target, SaveTarget::Folder(_)) {
+            remove_partial_file(&destination);
+        }
+        return Err(SaveError::WriteFailed(error.to_string()));
+    }
+    Ok(destination)
+}
+
+fn write_target(
+    target: &SaveTarget,
+    token: &str,
+    stem: &str,
+    extension: Option<&str>,
+    data: &[u8],
+) -> Result<PathBuf, SaveError> {
     let temp_path = temp_path_for(target, token)?;
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temp_path)
         .and_then(|mut file| file.write_all(data).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&temp_path, target));
-    if let Err(error) = written {
-        remove_partial_file(&temp_path);
-        return Err(SaveError::WriteFailed(error.to_string()));
-    }
-    Ok(())
+        .map_err(|error| SaveError::WriteFailed(error.to_string()))
+        .and_then(|()| place_file(&temp_path, target, stem, extension));
+    written.inspect_err(|_| remove_partial_file(&temp_path))
 }
 
-// Default name offered in the save dialog, cleaned of characters that are illegal on disk.
-fn suggested_file_name(filename: &str) -> String {
-    let stem = sanitize_stem(filename, DEFAULT_FILE_STEM);
-    match file_extension(filename) {
+fn create_unique_file(
+    dir: &Path,
+    stem: &str,
+    extension: Option<&str>,
+    max_suffix: u32,
+) -> Result<(PathBuf, File), SaveError> {
+    for suffix in 0..=max_suffix {
+        let suffix = if suffix == 0 {
+            String::new()
+        } else {
+            format!(" ({suffix})")
+        };
+        let name = match extension {
+            Some(extension) => format!("{stem}{suffix}.{extension}"),
+            None => format!("{stem}{suffix}"),
+        };
+        let path = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(SaveError::WriteFailed(error.to_string())),
+        }
+    }
+    Err(SaveError::NameExhausted)
+}
+
+// Default name for the save dialog: sanitized, with the image extension when the page names none.
+fn suggested_file_name(filename: &str, mime: &str) -> String {
+    let default_stem = if mime.starts_with("image/") {
+        DEFAULT_STEM
+    } else {
+        DEFAULT_FILE_STEM
+    };
+    let stem = sanitize_stem(filename, default_stem);
+    match file_extension(filename).or_else(|| extension_for_mime(mime).map(str::to_owned)) {
         Some(extension) => format!("{stem}.{extension}"),
         None => stem,
     }
@@ -874,31 +1020,117 @@ mod tests {
         }
     }
 
+    fn chosen(dir: &Path, name: &str) -> SaveTarget {
+        SaveTarget::Chosen(dir.join(name))
+    }
+
+    fn url(value: &str) -> Url {
+        Url::parse(value).unwrap()
+    }
+
     #[test]
-    fn write_replacing_overwrites_the_chosen_file_and_leaves_no_temp_file() {
+    fn writing_to_a_chosen_path_replaces_it_exactly() {
         let dir = test_dir("replace");
-        let target = dir.join("img.png");
-        std::fs::write(&target, b"original").unwrap();
+        std::fs::write(dir.join("img"), b"original").unwrap();
+        std::fs::write(dir.join("img.png"), b"untouched").unwrap();
 
-        write_replacing(&target, "tok", b"new").unwrap();
+        let target = write_target(&chosen(&dir, "img"), "tok", "img", Some("png"), b"new").unwrap();
 
+        assert_eq!(target, dir.join("img"));
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("img.png")).unwrap(), b"untouched");
         assert!(!dir.join(".zlack-download-tok.part").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn suggested_file_name_is_sanitized() {
-        assert_eq!(suggested_file_name("report.PDF"), "report.pdf");
-        assert_eq!(suggested_file_name("a?b.txt"), "a_b.txt");
-        assert_eq!(suggested_file_name(""), DEFAULT_FILE_STEM);
+    fn writing_to_a_folder_uses_the_next_available_name() {
+        let dir = test_dir("collision");
+        std::fs::write(dir.join("img.png"), b"original").unwrap();
+
+        let folder = SaveTarget::Folder(dir.clone());
+        let target = write_target(&folder, "tok", "img", Some("png"), b"new").unwrap();
+
+        assert_eq!(
+            target.file_name().and_then(|name| name.to_str()),
+            Some("img (1).png")
+        );
+        assert_eq!(std::fs::read(dir.join("img.png")).unwrap(), b"original");
+        assert_eq!(std::fs::read(target).unwrap(), b"new");
+        assert!(!dir.join(".zlack-download-tok.part").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exclusive_file_creation_errors_when_names_are_exhausted() {
+        let dir = test_dir("exhausted");
+        std::fs::write(dir.join("README"), b"0").unwrap();
+        std::fs::write(dir.join("README (1)"), b"1").unwrap();
+
+        let result = create_unique_file(&dir, "README", None, 1);
+
+        assert!(matches!(result, Err(SaveError::NameExhausted)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn suggested_file_name_is_sanitized_and_keeps_image_extensions() {
+        assert_eq!(suggested_file_name("report.PDF", ""), "report.pdf");
+        assert_eq!(suggested_file_name("a?b.txt", ""), "a_b.txt");
+        assert_eq!(suggested_file_name("", ""), DEFAULT_FILE_STEM);
+        assert_eq!(suggested_file_name("", "image/png"), "slack-image.png");
+        assert_eq!(suggested_file_name("photo", "image/jpeg"), "photo.jpg");
+        assert_eq!(suggested_file_name("photo.webp", "image/png"), "photo.webp");
+    }
+
+    #[test]
+    fn only_https_slack_hops_get_session_cookies() {
+        assert!(hop_gets_cookies(&url(
+            "https://files.slack.com/files-pri/T1-F1/download/a.json"
+        )));
+        assert!(hop_gets_cookies(&url("https://slack.com/x")));
+        assert!(!hop_gets_cookies(&url(
+            "https://slack-files.com/T1-F1/a.json"
+        )));
+        assert!(!hop_gets_cookies(&url("https://evilslack.com/x")));
+        assert!(!hop_gets_cookies(&url("https://slack.com.evil.example/x")));
+        assert!(!hop_gets_cookies(&url("http://files.slack.com/x")));
+    }
+
+    #[test]
+    fn redirects_stay_https_and_are_bounded() {
+        let start = url("https://files.slack.com/files-pri/T1-F1/download/a.json");
+
+        let slack = redirect_target(&start, "https://files-origin.slack.com/a.json", 1).unwrap();
+        assert!(hop_gets_cookies(&slack));
+
+        let cdn = redirect_target(&start, "https://cdn.example.com/a.json", 1).unwrap();
+        assert!(!hop_gets_cookies(&cdn));
+
+        let relative = redirect_target(&start, "/files-pri/T1-F1/a.json", 1).unwrap();
+        assert_eq!(
+            relative.as_str(),
+            "https://files.slack.com/files-pri/T1-F1/a.json"
+        );
+
+        assert!(matches!(
+            redirect_target(&start, "http://files.slack.com/a.json", 1),
+            Err(SaveError::InvalidUrl)
+        ));
+        assert!(redirect_target(&start, "/a.json", MAX_REDIRECTS).is_ok());
+        assert!(matches!(
+            redirect_target(&start, "/a.json", MAX_REDIRECTS + 1),
+            Err(SaveError::FetchFailed(_))
+        ));
     }
 
     #[test]
     fn chunk_transfer_rejects_out_of_order_data_and_removes_temp_file() {
         let dir = test_dir("chunk-order");
         let state = test_state(MAX_FILE_BYTES);
-        let token = state.approve("main", "report.pdf", dir.join("report.pdf")).unwrap();
+        let token = state
+            .approve("main", "report.pdf", chosen(&dir, "report.pdf"))
+            .unwrap();
         let transfer_id = state.begin("main", &token, "report.pdf").unwrap();
 
         let result = state.write_chunk("main", &transfer_id, 1, "aGVsbG8=");
@@ -913,7 +1145,9 @@ mod tests {
         let dir = test_dir("chunk-finish");
         std::fs::write(dir.join("report.pdf"), b"existing").unwrap();
         let state = test_state(MAX_FILE_BYTES);
-        let token = state.approve("main", "report.pdf", dir.join("report.pdf")).unwrap();
+        let token = state
+            .approve("main", "report.pdf", chosen(&dir, "report.pdf"))
+            .unwrap();
         let transfer_id = state.begin("main", &token, "report.pdf").unwrap();
         state
             .write_chunk("main", &transfer_id, 0, "aGVsbG8g")
@@ -932,10 +1166,36 @@ mod tests {
     }
 
     #[test]
+    fn chunk_transfer_into_a_folder_finishes_at_a_collision_safe_path() {
+        let dir = test_dir("chunk-folder");
+        std::fs::write(dir.join("report.pdf"), b"existing").unwrap();
+        let state = test_state(MAX_FILE_BYTES);
+        let folder = SaveTarget::Folder(dir.clone());
+        let token = state.approve("main", "report.pdf", folder).unwrap();
+        let transfer_id = state.begin("main", &token, "report.pdf").unwrap();
+        state
+            .write_chunk("main", &transfer_id, 0, "aGVsbG8=")
+            .unwrap();
+
+        let target = state.finish("main", &transfer_id).unwrap();
+
+        assert_eq!(
+            target.file_name().and_then(|name| name.to_str()),
+            Some("report (1).pdf")
+        );
+        assert_eq!(std::fs::read(target).unwrap(), b"hello");
+        assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"existing");
+        assert!(!dir.join(format!(".zlack-download-{token}.part")).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn chunk_transfer_rejects_cumulative_overflow_and_removes_temp_file() {
         let dir = test_dir("chunk-limit");
         let state = test_state(4);
-        let token = state.approve("main", "report.pdf", dir.join("report.pdf")).unwrap();
+        let token = state
+            .approve("main", "report.pdf", chosen(&dir, "report.pdf"))
+            .unwrap();
         let transfer_id = state.begin("main", &token, "report.pdf").unwrap();
 
         let result = state.write_chunk("main", &transfer_id, 0, "aGVsbG8=");
@@ -949,7 +1209,9 @@ mod tests {
     fn cancelling_transfer_removes_temp_file() {
         let dir = test_dir("cancel");
         let state = test_state(MAX_FILE_BYTES);
-        let token = state.approve("main", "report.pdf", dir.join("report.pdf")).unwrap();
+        let token = state
+            .approve("main", "report.pdf", chosen(&dir, "report.pdf"))
+            .unwrap();
         let transfer_id = state.begin("main", &token, "report.pdf").unwrap();
         let temp_path = dir.join(format!(".zlack-download-{token}.part"));
         assert!(temp_path.exists());
@@ -964,7 +1226,9 @@ mod tests {
     fn approval_is_one_time_and_bound_to_the_requesting_window() {
         let dir = test_dir("approval");
         let state = test_state(MAX_FILE_BYTES);
-        let token = state.approve("main", "report.pdf", dir.join("report.pdf")).unwrap();
+        let token = state
+            .approve("main", "report.pdf", chosen(&dir, "report.pdf"))
+            .unwrap();
 
         assert!(matches!(
             state.begin("other", &token, "report.pdf"),
