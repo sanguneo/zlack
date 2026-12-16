@@ -3,9 +3,7 @@
     windows_subsystem = "windows"
 )]
 
-use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
     net::ToSocketAddrs,
     path::PathBuf,
     sync::{mpsc, Mutex},
@@ -29,6 +27,13 @@ mod notifications;
 mod platform;
 mod security;
 mod sign_in;
+mod workspaces;
+
+use workspaces::{
+    aggregate_badge, forget_workspace_label, note_loaded_label, set_label_team,
+    take_eviction_victims, touch_loaded_label, trimmed_non_empty, BadgeInfo, WorkspaceState,
+    WorkspaceStatus, MAX_LOADED_WORKSPACES,
+};
 
 pub(crate) fn exe_sibling(name: &str) -> Option<PathBuf> {
     std::env::current_exe()
@@ -89,38 +94,6 @@ fn save_window_maximized_from_window(app: &tauri::AppHandle, window: &tauri::Win
     }
 }
 
-#[derive(Clone, Default)]
-struct BadgeInfo {
-    state: String,
-    title: String,
-}
-
-#[derive(Clone, Default)]
-struct WorkspaceMeta {
-    name: String,
-    icon_image: String,
-    icon_text: String,
-    icon_color: String,
-}
-
-#[derive(Serialize)]
-struct WorkspaceButtonInfo {
-    team: String,
-    active: bool,
-    badge: String,
-    name: Option<String>,
-    icon_image: Option<String>,
-    icon_text: Option<String>,
-    icon_color: Option<String>,
-}
-
-#[derive(Serialize)]
-struct WorkspaceStatus {
-    active: Option<String>,
-    workspaces: Vec<WorkspaceButtonInfo>,
-}
-
-const MAX_LOADED_WORKSPACES: usize = 2;
 const TRAY_ID: &str = "main";
 pub(crate) const BROWSER_ARGS: &str = "--disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 const INIT_SCRIPT: &str = concat!(
@@ -136,18 +109,6 @@ const INIT_SCRIPT: &str = concat!(
     "\n",
     include_str!("../preload.js")
 );
-
-#[derive(Default)]
-struct WorkspaceState {
-    active_label: String,
-    active_title: String,
-    label_by_team: HashMap<String, String>,
-    team_by_label: HashMap<String, String>,
-    badges: HashMap<String, BadgeInfo>,
-    meta_by_team: HashMap<String, WorkspaceMeta>,
-    loaded_labels: VecDeque<String>,
-    closing_labels: HashSet<String>,
-}
 
 fn user_agent() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -187,73 +148,15 @@ fn active_window(app: &tauri::AppHandle) -> Option<WebviewWindow> {
         .or_else(|| app.get_webview_window("main"))
 }
 
-fn touch_loaded_label(state: &mut WorkspaceState, label: &str) {
-    state.loaded_labels.retain(|existing| existing != label);
-    state.loaded_labels.push_back(label.to_string());
-}
-
-fn set_label_team(state: &mut WorkspaceState, label: &str, team: &str) {
-    if let Some(previous) = state
-        .team_by_label
-        .insert(label.to_string(), team.to_string())
-    {
-        if previous != team
-            && state
-                .label_by_team
-                .get(&previous)
-                .is_some_and(|old| old == label)
-        {
-            state.label_by_team.remove(&previous);
-        }
-    }
-    state
-        .label_by_team
-        .insert(team.to_string(), label.to_string());
-}
-
-fn forget_workspace_label(state: &mut WorkspaceState, label: &str) {
-    state.loaded_labels.retain(|existing| existing != label);
-    state.closing_labels.remove(label);
-    if let Some(team) = state.team_by_label.remove(label) {
-        state.label_by_team.remove(&team);
-        state.badges.remove(&team);
-    }
-    state.badges.remove(label);
-}
-
 fn evict_loaded_workspaces(app: &tauri::AppHandle) {
     let (labels, aggregate, title) = {
         let state = app.state::<Mutex<WorkspaceState>>();
         let mut state = state.lock().unwrap();
-        let active_label = if state.active_label.is_empty() {
-            "main".to_string()
-        } else {
-            state.active_label.clone()
-        };
         state
             .loaded_labels
             .retain(|label| app.get_webview_window(label).is_some());
 
-        let mut labels = Vec::new();
-        while state.loaded_labels.len() > MAX_LOADED_WORKSPACES {
-            let Some(pos) = state
-                .loaded_labels
-                .iter()
-                .position(|label| label != &active_label)
-            else {
-                break;
-            };
-            let Some(label) = state.loaded_labels.remove(pos) else {
-                break;
-            };
-            state.closing_labels.insert(label.clone());
-            if let Some(team) = state.team_by_label.remove(&label) {
-                state.label_by_team.remove(&team);
-                state.badges.remove(&team);
-            }
-            state.badges.remove(&label);
-            labels.push(label);
-        }
+        let labels = take_eviction_victims(&mut state);
         let (aggregate, title) = aggregate_badge(&state);
         (labels, aggregate, title)
     };
@@ -275,24 +178,6 @@ fn loaded_workspace_count(app: &tauri::AppHandle) -> usize {
         .loaded_labels
         .retain(|label| app.get_webview_window(label).is_some());
     state.loaded_labels.len()
-}
-
-fn aggregate_badge(state: &WorkspaceState) -> (String, String) {
-    let mut aggregate = "none";
-    for badge in state.badges.values() {
-        match (aggregate, badge.state.as_str()) {
-            ("mention", _) => {}
-            (_, "mention") => aggregate = "mention",
-            ("none", "unread") => aggregate = "unread",
-            _ => {}
-        }
-    }
-    let title = if state.active_title.is_empty() {
-        "Zlack".to_string()
-    } else {
-        state.active_title.clone()
-    };
-    (aggregate.to_string(), title)
 }
 
 fn apply_global_badge(app_handle: &tauri::AppHandle, state: &str, title: &str) {
@@ -417,8 +302,7 @@ fn ensure_workspace_window(
             label.clone()
         } else {
             let label = workspace_label(team);
-            state.label_by_team.insert(team.to_string(), label.clone());
-            state.team_by_label.insert(label.clone(), team.to_string());
+            set_label_team(&mut state, &label, team);
             label
         }
     };
@@ -594,58 +478,8 @@ pub(crate) fn focus_workspace_label(app: &tauri::AppHandle, label: &str) -> Opti
     Some(window)
 }
 
-fn trimmed_non_empty(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let trimmed = value.trim().to_string();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        }
-    })
-}
-
 fn build_workspace_status(state: &WorkspaceState, app: &tauri::AppHandle) -> WorkspaceStatus {
-    let active_label = if state.active_label.is_empty() {
-        "main".to_string()
-    } else {
-        state.active_label.clone()
-    };
-    let active = state.team_by_label.get(&active_label).cloned();
-
-    let mut seen = HashSet::new();
-    let mut workspaces = Vec::new();
-    for loaded_label in state.loaded_labels.iter() {
-        if state.closing_labels.contains(loaded_label)
-            || app.get_webview_window(loaded_label).is_none()
-        {
-            continue;
-        }
-        let Some(team) = state.team_by_label.get(loaded_label).cloned() else {
-            continue;
-        };
-        if !seen.insert(team.clone()) {
-            continue;
-        }
-        let badge = state
-            .badges
-            .get(&team)
-            .or_else(|| state.badges.get(loaded_label))
-            .map(|badge| badge.state.clone())
-            .unwrap_or_else(|| "none".to_string());
-        let meta = state.meta_by_team.get(&team).cloned().unwrap_or_default();
-        workspaces.push(WorkspaceButtonInfo {
-            active: active.as_ref() == Some(&team) || loaded_label == &active_label,
-            team,
-            badge,
-            name: trimmed_non_empty(Some(meta.name)),
-            icon_image: trimmed_non_empty(Some(meta.icon_image)),
-            icon_text: trimmed_non_empty(Some(meta.icon_text)),
-            icon_color: trimmed_non_empty(Some(meta.icon_color)),
-        });
-    }
-
-    WorkspaceStatus { active, workspaces }
+    workspaces::workspace_status(state, |label| app.get_webview_window(label).is_some())
 }
 
 fn emit_workspace_status(app: &tauri::AppHandle) {
@@ -793,7 +627,7 @@ fn update_badge(
         if workspace_state.closing_labels.contains(&label) {
             return;
         }
-        touch_loaded_label(&mut workspace_state, &label);
+        note_loaded_label(&mut workspace_state, &label);
         let key = team
             .clone()
             .or_else(|| workspace_state.team_by_label.get(&label).cloned())
