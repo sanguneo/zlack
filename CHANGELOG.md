@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-16
+
+### Fixed
+
+- **Downloads over 256 KiB** ([#23](https://github.com/sanguneo/zlack/pull/23)): Every file larger than one 256 KiB chunk failed with `Download failed: TooLarge`, because the size pre-check counted the base64 `=` padding as payload bytes. Padding is now left out of the estimate; the exact check after decoding still rejects anything over the limit. Images saved at exactly the image size limit were refused for the same reason and now save too.
+- **Cancelling a download is not a failure** ([#19](https://github.com/sanguneo/zlack/pull/19)): Pressing Cancel in the download approval dialog used to show `Download failed: ApprovalDeclined` (or `Image save failed` for images). A declined approval now ends quietly after the usual cleanup; real save errors still show a failure toast.
+- **`slack://channel` and `slack://open` links** ([#22](https://github.com/sanguneo/zlack/pull/22)): Deep links of the documented forms `slack://open?team=<TEAM_ID>` and `slack://channel?team=<TEAM_ID>&id=<CHANNEL_ID>` now open that workspace and channel, both while Zlack is running and when the link launches it. Links with missing or malformed IDs are ignored as before and only bring the window forward.
+- **Windows notification center clicks** ([#26](https://github.com/sanguneo/zlack/pull/26)): Clicking a notification from the Windows notification center (Win+N) now opens its conversation. Toasts carry a `slack://channel` launch link that goes through the deep-link handling above, and a click that arrives both as a toast activation and as a link opens the conversation only once. Toasts are built directly with the WinRT API instead of `tauri-winrt-notification`, which cannot set a launch link.
+- **Opening a new workspace from the sign-in list** ([#25](https://github.com/sanguneo/zlack/pull/25)): After signing in to another workspace, the "Open" button for a workspace not yet in Zlack did nothing. Those `app.slack.com/t/<domain>/login/z-app-…` links are now treated as sign-in pages and open inside Zlack, next to the other workspaces.
+
 ## [1.7.0] - 2026-11-25
 
 ### Security
