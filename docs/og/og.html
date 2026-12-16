@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Source for docs/og.png (1280x640). Render at 1280x640 with device scale 2, then downscale to 1280x640. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zlack social preview</title>
+<style>
+  :root {
+    --ink: #1d1c1d;
+    --muted: #616061;
+    --paper: #ffffff;
+    --rule: #e8e8e8;
+  }
+  html, body { margin: 0; }
+  body {
+    width: 1280px;
+    height: 640px;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .frame {
+    position: relative;
+    box-sizing: border-box;
+    height: 100%;
+    padding: 0 96px;
+    display: grid;
+    grid-template-columns: 1fr 400px;
+    align-items: center;
+    column-gap: 64px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 132px;
+    font-weight: 700;
+    letter-spacing: -0.045em;
+    line-height: 1;
+  }
+  .lede {
+    margin: 28px 0 0;
+    font-size: 36px;
+    font-weight: 500;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+  .meta {
+    position: absolute;
+    left: 96px;
+    right: 96px;
+    bottom: 56px;
+    display: flex;
+    justify-content: space-between;
+    padding-top: 20px;
+    border-top: 1px solid var(--rule);
+    font-size: 22px;
+    color: var(--muted);
+  }
+  .icon { width: 400px; height: 400px; display: block; margin-top: -56px; }
+</style>
+</head>
+<body>
+  <div class="frame">
+    <div>
+      <h1>Zlack</h1>
+      <p class="lede">A Slack desktop client<br>built on Tauri.</p>
+    </div>
+    <img class="icon" src="icon.svg" alt="">
+    <div class="meta">
+      <span>macOS · Windows · Linux</span>
+      <span>github.com/sanguneo/zlack</span>
+    </div>
+  </div>
+</body>
+</html>
