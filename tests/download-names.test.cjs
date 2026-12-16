@@ -230,3 +230,12 @@ test("cancels the response stream when the cumulative limit is exceeded", async 
   await assert.rejects(transfer.pump(reader, async () => {}, 5), /too large/);
   assert.equal(cancelled, true);
 });
+
+test("tells a cancelled save dialog apart from a real failure", () => {
+  assert.equal(transfer.isApprovalDeclined({ kind: "ApprovalDeclined" }), true);
+  assert.equal(transfer.isApprovalDeclined({ kind: "WriteFailed", message: "disk full" }), false);
+  assert.equal(transfer.isApprovalDeclined({ kind: "Unauthorized" }), false);
+  assert.equal(transfer.isApprovalDeclined(new Error("HTTP 403")), false);
+  assert.equal(transfer.isApprovalDeclined("ApprovalDeclined"), false);
+  assert.equal(transfer.isApprovalDeclined(null), false);
+});
