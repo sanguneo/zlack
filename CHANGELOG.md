@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-16
+
+### Fixed
+
+- **Signing in on Linux** ([#24](https://github.com/sanguneo/zlack/pull/24), ported from [#7](https://github.com/sanguneo/zlack/pull/7) by @dhabyx): On Linux, email or TOTP sign-in could end on a `slack://` navigation that WebKitGTK rejects with "The URL can't be shown". Zlack now retries once per view in the same window with `https://app.slack.com/client`, without passing on the link's query or token and without launching another program. macOS and Windows are unchanged.
+- **Opening a third workspace** ([#21](https://github.com/sanguneo/zlack/pull/21)): Opening a third workspace closed one of the two loaded windows and removed its rail button and badge, often the startup workspace. The startup window is no longer unloaded; the workspace opened longest ago is, and badge updates no longer change that order. An unloaded workspace keeps its rail button, dimmed, with its last known mention or unread badge (a gray ring when unknown) and its tray state; clicking it or pressing Ctrl+number loads it again.
+
+### Documentation
+
+- **README** ([#27](https://github.com/sanguneo/zlack/pull/27)): README.md and README.ko.md rewritten in plain language, with every statement checked against the code and release assets.
+- **Social preview image** ([#28](https://github.com/sanguneo/zlack/pull/28)): New `docs/og.png` built from the app icon, with its HTML source and a vector icon in `docs/og/`. It is also the image at the top of the README.
+
 ## [1.7.1] - 2026-12-16
 
 ### Fixed
