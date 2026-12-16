@@ -34,9 +34,11 @@ notify-rust = "=4.11.7"
 rust-ini = "=0.21.1"
 
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.7.2"
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "UI_Notifications",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_UI_WindowsAndMessaging",

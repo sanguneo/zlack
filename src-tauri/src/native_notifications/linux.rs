@@ -5,6 +5,7 @@ pub(super) fn show(
     notification_id: String,
     title: String,
     body: String,
+    _launch: Option<String>,
 ) {
     std::thread::spawn(move || {
         let handle = Notification::new()

@@ -21,7 +21,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "tauri-winrt-notification",
  "url",
  "webview2-com",
  "windows 0.62.2",

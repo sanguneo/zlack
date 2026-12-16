@@ -15,6 +15,7 @@ use crate::notifications::{activate_native_notification, NotificationActivation}
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod toast;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -161,6 +162,37 @@ fn dispatch_activation(
     }
 }
 
+fn claimed_activations() -> &'static Mutex<toast::ClaimedActivations> {
+    static CLAIMED: Mutex<toast::ClaimedActivations> = Mutex::new(toast::ClaimedActivations::new());
+    &CLAIMED
+}
+
+pub(super) fn claim_activation(notification_id: &str) -> bool {
+    claimed_activations().lock().unwrap().claim(notification_id)
+}
+
+/// Handles a slack:// link launched by a toast click. Returns true when the
+/// link needs nothing more: its notification was opened now, through the
+/// window that showed it, or already by the toast's own click handler. Links
+/// from other sources, or from toasts this run no longer knows (expired, or
+/// shown before a restart), return false and open their conversation by URL.
+pub(crate) fn handle_notification_link(url: &url::Url) -> bool {
+    let Some(notification_id) = toast::link_notification_id(url) else {
+        return false;
+    };
+    if !claim_activation(&notification_id) {
+        return true;
+    }
+    let pending = pending_notifications()
+        .lock()
+        .unwrap()
+        .contains_key(&notification_id);
+    if pending {
+        dispatch_pending_notification(&notification_id);
+    }
+    pending
+}
+
 #[tauri::command]
 pub(crate) fn update_notification_context(
     notification_id: String,
@@ -184,10 +216,11 @@ pub(crate) fn notify(
     team_id: Option<String>,
     channel_id: Option<String>,
 ) {
+    let launch = toast::launch_link(&notification_id, team_id.as_deref(), channel_id.as_deref());
     let activation = NotificationActivation::new(notification_id, team_id, channel_id);
     let notification_id =
         register_pending_notification(app_handle.clone(), window.label().to_string(), activation);
-    backend::show(&app_handle, notification_id, title, body);
+    backend::show(&app_handle, notification_id, title, body, launch);
 }
 
 /// Show a fire-and-forget local toast (for example "Image saved") that reuses
@@ -197,5 +230,5 @@ pub(crate) fn show_local_notification(app_handle: &tauri::AppHandle, title: Stri
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let notification_id = format!("zlack-local-{}", COUNTER.fetch_add(1, Ordering::Relaxed));
-    backend::show(app_handle, notification_id, title, body);
+    backend::show(app_handle, notification_id, title, body, None);
 }

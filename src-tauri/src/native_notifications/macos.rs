@@ -47,6 +47,7 @@ pub(super) fn show(
     notification_id: String,
     title: String,
     body: String,
+    _launch: Option<String>,
 ) {
     if let Err(error) = show_inner(&notification_id, &title, &body) {
         super::remove_pending_notification(&notification_id);
