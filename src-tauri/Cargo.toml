@@ -32,6 +32,10 @@ notify-rust = "=4.11.7"
 # which rust-ini 0.21.3 broke by adding fields (0.21.2 is yanked).
 [target.'cfg(target_os = "linux")'.dependencies]
 rust-ini = "=0.21.1"
+webkit2gtk = "2.0"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

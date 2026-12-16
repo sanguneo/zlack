@@ -9,6 +9,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "getrandom 0.4.3",
+ "gtk",
  "image",
  "notify-rust",
  "open",
@@ -22,6 +23,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "url",
+ "webkit2gtk",
  "webview2-com",
  "windows 0.62.2",
 ]
