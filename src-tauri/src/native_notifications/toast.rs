@@ -17,19 +17,28 @@ const MAX_CLAIMED_ACTIVATIONS: usize = 256;
 /// The link Windows opens by protocol activation when the toast is clicked,
 /// including from the notification center after its banner is gone:
 /// `slack://channel?team=..&id=..` with a conversation, `slack://open?team=..`
-/// with only a team. Without a valid team ID the toast has no link and only
-/// its in-process click handler works, as before.
+/// with only a team.
+///
+/// Slack's team and channel usually arrive after the toast is shown (the
+/// preload learns them from telemetry and sends them later through
+/// update_notification_context), so a toast without a valid team still links
+/// to its notification as `slack://open?zlack_notification=..`; the click then
+/// opens the notification with whatever context it has by then. Only a toast
+/// with neither has no link and relies on its in-process click handler.
 pub(super) fn launch_link(
     notification_id: &str,
     team_id: Option<&str>,
     channel_id: Option<&str>,
 ) -> Option<String> {
-    let team_id = team_id.filter(|team_id| is_team_id(team_id))?;
+    let notification_id = Some(notification_id).filter(|id| is_link_notification_id(id));
+    let Some(team_id) = team_id.filter(|team_id| is_team_id(team_id)) else {
+        return notification_id.map(|id| format!("slack://open?{NOTIFICATION_PARAM}={id}"));
+    };
     let mut link = match channel_id.filter(|channel_id| is_conversation_id(channel_id)) {
         Some(channel_id) => format!("slack://channel?team={team_id}&id={channel_id}"),
         None => format!("slack://open?team={team_id}"),
     };
-    if is_link_notification_id(notification_id) {
+    if let Some(notification_id) = notification_id {
         link.push_str(&format!("&{NOTIFICATION_PARAM}={notification_id}"));
     }
     Some(link)
@@ -145,8 +154,37 @@ mod tests {
             Some("evil.example"),
             Some("t02pxbher"),
         ] {
-            assert_eq!(launch_link(ID, team, Some("C0123456789")), None, "{team:?}");
+            assert_eq!(
+                launch_link("bad id&x=1", team, Some("C0123456789")),
+                None,
+                "{team:?}"
+            );
         }
+    }
+
+    // The preload shows the toast before Slack's telemetry names its team and
+    // passes "unknown"; the toast must still link to its notification.
+    #[test]
+    fn links_to_the_notification_while_its_team_is_unknown() {
+        for team in [None, Some("unknown"), Some("evil.example")] {
+            let link = launch_link(ID, team, Some("unknown")).unwrap();
+            assert_eq!(
+                link, "slack://open?zlack_notification=0f8fad5b-d9cb-469f-a165-70867728950e",
+                "{team:?}"
+            );
+            let url = Url::parse(&link).unwrap();
+            assert_eq!(parse_workspace_link(&url), None);
+            assert_eq!(link_notification_id(&url).as_deref(), Some(ID));
+        }
+
+        let xml = toast_xml(
+            "title",
+            "body",
+            launch_link(ID, Some("unknown"), None).as_deref(),
+        );
+        assert!(xml.starts_with(
+            r#"<toast duration="short" launch="slack://open?zlack_notification=0f8fad5b-d9cb-469f-a165-70867728950e" activationType="protocol">"#
+        ));
     }
 
     #[test]

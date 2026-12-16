@@ -455,10 +455,13 @@ fn ask_where_to_sign_in(app: AppHandle, label: String, url: Url) {
 // plugin forwards.
 pub(crate) fn handle_deep_links(app: &AppHandle, urls: Vec<Url>) {
     for url in urls {
+        // A toast's link opens its notification, whose team may be known only
+        // now; its link then carries no team (slack://open?zlack_notification=..).
+        if crate::native_notifications::handle_notification_link(&url) {
+            continue;
+        }
         if let Some((team, client_url)) = security::parse_workspace_link(&url) {
-            if !crate::native_notifications::handle_notification_link(&url) {
-                crate::switch_to_workspace_in_background(app, team, Some(client_url));
-            }
+            crate::switch_to_workspace_in_background(app, team, Some(client_url));
             continue;
         }
         match parse_magic_link(&url) {

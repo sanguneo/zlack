@@ -175,7 +175,8 @@ pub(super) fn claim_activation(notification_id: &str) -> bool {
 /// link needs nothing more: its notification was opened now, through the
 /// window that showed it, or already by the toast's own click handler. Links
 /// from other sources, or from toasts this run no longer knows (expired, or
-/// shown before a restart), return false and open their conversation by URL.
+/// shown before a restart), return false and open their conversation by URL,
+/// or only bring Zlack forward when the link names no team.
 pub(crate) fn handle_notification_link(url: &url::Url) -> bool {
     let Some(notification_id) = toast::link_notification_id(url) else {
         return false;
