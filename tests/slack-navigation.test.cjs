@@ -13,9 +13,13 @@ const navigationScript = preload.slice(
   preload.indexOf("// 5. Slack attachment downloads"),
 );
 
+// A made-up token in the shape Slack uses; never a real one.
+const WORKSPACE_LOGIN = "https://app.slack.com/t/acme-team/login/z-app-1111111111-2222222222-faketoken0123";
+
 function createWindow(nativeWindow = null) {
   const navigations = [];
   const externalUrls = [];
+  const clickListeners = [];
   const window = {
     location: {
       get href() { return navigations.at(-1) || BASE; },
@@ -26,8 +30,11 @@ function createWindow(nativeWindow = null) {
   vm.runInNewContext(navigationScript, {
     URL,
     window,
+    zlackIsSlackFileDownload: () => false,
     document: {
-      addEventListener() {},
+      addEventListener(type, listener) {
+        if (type === "click") clickListeners.push(listener);
+      },
       body: { appendChild() {} },
       createElement() {
         return {
@@ -48,7 +55,18 @@ function createWindow(nativeWindow = null) {
       return Promise.resolve();
     },
   });
-  return { window, navigations, externalUrls };
+  const click = (href, target) => {
+    const anchor = { href, target, closest: () => anchor };
+    const event = {
+      target: anchor,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() {},
+    };
+    clickListeners.forEach((listener) => listener(event));
+    return event;
+  };
+  return { window, navigations, externalUrls, click };
 }
 
 test("Add a workspace flows load in the WebView", () => {
@@ -71,6 +89,54 @@ test("Add a workspace flows load in the WebView", () => {
   ]) {
     assert.equal(classify(href), "signin", href);
   }
+});
+
+test("Open on the signed-in workspace list signs that workspace in here", () => {
+  for (const href of [
+    WORKSPACE_LOGIN,
+    `${WORKSPACE_LOGIN}/`,
+    `${WORKSPACE_LOGIN}?entry_point=your_workspaces`,
+    "https://app.slack.com/t/acme/login/z-app-1-2-x_y-z",
+    "/t/acme/login/z-app-1111111111-2222222222-faketoken0123",
+  ]) {
+    assert.equal(classify(href), "signin", href);
+  }
+});
+
+test("only the exact workspace login shape on app.slack.com is a sign-in", () => {
+  for (const href of [
+    "https://app.slack.com/t/acme",
+    "https://app.slack.com/t/acme/admin",
+    "https://app.slack.com/t/acme/login",
+    "https://app.slack.com/t/acme/login/",
+    "https://app.slack.com/t/acme/login/faketoken0123",
+    "https://app.slack.com/t/acme/login/z-app-abc-2222222222-faketoken0123",
+    `${WORKSPACE_LOGIN}/extra`,
+    "https://app.slack.com/t/acme/other/z-app-1111111111-2222222222-faketoken0123",
+    "https://app.slack.com/t/-acme/login/z-app-1111111111-2222222222-faketoken0123",
+    "https://app.slack.com/t/ac.me/login/z-app-1111111111-2222222222-faketoken0123",
+    "https://app.slack.com/x/t/acme/login/z-app-1111111111-2222222222-faketoken0123",
+  ]) {
+    assert.equal(classify(href), null, href);
+  }
+  // Not app.slack.com: the usual rules apply.
+  assert.equal(
+    classify("https://acme.slack.com/t/acme/login/z-app-1111111111-2222222222-faketoken0123"),
+    "external",
+  );
+  assert.equal(
+    classify("https://app.slack.com.evil.example/t/acme/login/z-app-1111111111-2222222222-faketoken0123"),
+    "external",
+  );
+  assert.equal(classify(WORKSPACE_LOGIN.replace("https:", "http:")), "external");
+});
+
+test("clicking Open (target=_blank) loads the workspace login in this window", () => {
+  const { navigations, externalUrls, click } = createWindow();
+  const event = click(WORKSPACE_LOGIN, "_blank");
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(navigations, [WORKSPACE_LOGIN]);
+  assert.deepEqual(externalUrls, []);
 });
 
 test("client routes keep the existing in-app handling", () => {
