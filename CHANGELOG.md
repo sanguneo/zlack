@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-17
+
+### Fixed
+
+- **Links and downloads on Linux** ([#18](https://github.com/sanguneo/zlack/pull/18), thanks to @ericklv): Clicking a link could freeze Zlack on Linux, because `xdg-open` may not return while the browser stays open; links, the downloads folder and browser sign-in now open without waiting on every platform. On Linux, saving a file or image opens a "Save as" dialog (starting in Downloads, then the last folder used) and writes to exactly the path chosen; macOS and Windows keep the one-time approval and collision-safe `name (n).ext` names in Downloads. Slack file URLs the page cannot read (CORS) are downloaded natively with the session cookies, which go only to https `*.slack.com` hosts, following at most 5 https redirects under the 256 MiB limit. The image viewer's download button now uses the same flow, and cancelling the dialog stays silent.
+
 ## [1.8.0] - 2026-12-16
 
 ### Fixed
