@@ -386,7 +386,15 @@ fn decode_base64_payload(data_base64: &str, max_bytes: usize) -> Result<Vec<u8>,
         return Err(SaveError::EmptyData);
     }
     // base64 expands the payload ~4:3; reject obvious oversizes before decoding.
-    if data_base64.len() / 4 * 3 > max_bytes {
+    // Trailing '=' padding carries no bytes, so a chunk of exactly `max_bytes`
+    // (e.g. 262144 -> 349528 chars ending in "==") must not be counted as larger.
+    let padding = data_base64
+        .bytes()
+        .rev()
+        .take(2)
+        .take_while(|&byte| byte == b'=')
+        .count();
+    if (data_base64.len() / 4 * 3).saturating_sub(padding) > max_bytes {
         return Err(SaveError::TooLarge);
     }
 
@@ -704,6 +712,51 @@ mod tests {
             decode_base64_payload(&encoded, 4),
             Err(SaveError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn decode_base64_payload_accepts_chunks_up_to_the_exact_limit() {
+        let engine = base64::engine::general_purpose::STANDARD;
+        // 262144 % 3 == 1 -> "==", 262143 % 3 == 0 -> no padding, 262145 % 3 == 2 -> "=".
+        for (len, padding) in [
+            (FILE_CHUNK_BYTES, 2),
+            (FILE_CHUNK_BYTES - 1, 0),
+            (FILE_CHUNK_BYTES - 2, 1),
+        ] {
+            let data = vec![0xA5_u8; len];
+            let encoded = engine.encode(&data);
+            assert_eq!(
+                encoded.bytes().rev().take_while(|&b| b == b'=').count(),
+                padding
+            );
+            assert_eq!(
+                decode_base64_payload(&encoded, FILE_CHUNK_BYTES).unwrap(),
+                data,
+                "{len}-byte chunk must be accepted"
+            );
+        }
+
+        let over = engine.encode(vec![0xA5_u8; FILE_CHUNK_BYTES + 1]);
+        assert!(over.ends_with('=') && !over.ends_with("=="));
+        assert!(matches!(
+            decode_base64_payload(&over, FILE_CHUNK_BYTES),
+            Err(SaveError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn decode_base64_payload_limit_is_exact_for_every_padding_length() {
+        let engine = base64::engine::general_purpose::STANDARD;
+        // 3 bytes -> no padding, 4 bytes -> "==", 5 bytes -> "=".
+        for len in [3_usize, 4, 5] {
+            let data = vec![7_u8; len];
+            let encoded = engine.encode(&data);
+            assert_eq!(decode_base64_payload(&encoded, len).unwrap(), data);
+            assert!(matches!(
+                decode_base64_payload(&encoded, len - 1),
+                Err(SaveError::TooLarge)
+            ));
+        }
     }
 
     #[test]
