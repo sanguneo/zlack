@@ -38,6 +38,23 @@ impl NotificationActivation {
         self.team_id = usable_context_value(team_id);
         self.channel_id = usable_context_value(channel_id);
     }
+
+    /// What an expired notification keeps for a late click: its id, its team if
+    /// that is a Slack team ID, and its channel if that is a conversation ID in
+    /// the kept team. A click without a team still restores the origin window.
+    pub(crate) fn into_late_click_target(self) -> Self {
+        let team_id = self
+            .team_id
+            .filter(|team_id| crate::security::is_team_id(team_id));
+        let channel_id = self.channel_id.filter(|channel_id| {
+            team_id.is_some() && crate::security::is_conversation_id(channel_id)
+        });
+        Self {
+            notification_id: self.notification_id,
+            team_id,
+            channel_id,
+        }
+    }
 }
 
 fn usable_context_value(value: Option<String>) -> Option<String> {
@@ -142,6 +159,34 @@ mod tests {
         assert!(script.contains(r#""channelId":"D456""#));
         assert!(script.contains("window.location.href"));
         assert!(script.contains("https://app.slack.com/client/T123/D456"));
+    }
+
+    #[test]
+    fn late_click_target_keeps_only_slack_ids() {
+        let activation = |team: &str, channel: &str| {
+            NotificationActivation::new(
+                "notification-1".to_string(),
+                Some(team.to_string()),
+                Some(channel.to_string()),
+            )
+            .into_late_click_target()
+        };
+
+        assert_eq!(
+            activation("T02PXBHER", "D0123ABCDEF")
+                .target_url()
+                .as_deref(),
+            Some("https://app.slack.com/client/T02PXBHER/D0123ABCDEF")
+        );
+        assert_eq!(
+            activation("T02PXBHER", "C01/../x").target_url().as_deref(),
+            Some("https://app.slack.com/client/T02PXBHER")
+        );
+        assert_eq!(activation("evil.example", "C0123456789").target_url(), None);
+        assert_eq!(
+            activation("T02PXBHER", "C0123456789").notification_id(),
+            "notification-1"
+        );
     }
 
     #[test]
